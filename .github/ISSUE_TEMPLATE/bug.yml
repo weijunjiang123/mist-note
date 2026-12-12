@@ -1,0 +1,23 @@
+name: 问题反馈
+description: 报告可复现的问题，请勿上传真实笔记和数据库。
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: 应用版本、系统版本与 CPU 架构
+      placeholder: Mist 0.4.0 / Windows 11 / x64
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请用虚构内容复现，并删去个人信息。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期与实际结果
+    validations:
+      required: true

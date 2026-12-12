@@ -1,0 +1,15 @@
+/target/
+/dist/
+/out/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.env
+.env.*
+*.sqlite*
+*.db
+notes.json
+mist.lock
+*.pem
+*.key
