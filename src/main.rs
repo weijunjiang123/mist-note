@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod art;
+mod motion;
+use motion::Kind;
 mod features;
 mod timeline;
 use art::*;
@@ -120,6 +122,12 @@ fn fonts(ctx: &Context) {
     }
 }
 fn main() -> eframe::Result {
+    if std::env::args_os().nth(1).is_some_and(|s| s == "--mcp") {
+        if mist_note::mcp::run(std::env::args_os().skip(2)).is_err() {
+            std::process::exit(1)
+        }
+        return Ok(());
+    }
     let loaded = dirs::data_local_dir()
         .ok_or(std::io::ErrorKind::NotFound.into())
         .and_then(|d| Store::open(d.join("MistNote")));
@@ -148,6 +156,7 @@ fn main() -> eframe::Result {
                 edit: None,
                 tags: None,
                 undo: None,
+                motion: Default::default(),
                 tools: Tools::default(),
                 timeline: timeline::Timeline::default(),
                 poll: Instant::now(),
@@ -165,7 +174,8 @@ struct Mist {
     error: Option<String>,
     edit: Option<(usize, Entry)>,
     tags: Option<[String; 3]>,
-    undo: Option<usize>,
+    undo: Option<(String, Instant)>,
+    motion: motion::Motion,
     tools: Tools,
     timeline: timeline::Timeline,
     poll: Instant,
@@ -237,6 +247,9 @@ impl Mist {
             short(ui, 46., 26., 158., &e.text, pal.ink, false);
             if check(ui, 24., 26., false) {
                 self.dirty = Some(Instant::now());
+                if std::env::var_os("MIST_REDUCE_MOTION").is_none() {
+                    self.motion.capsule = Some(Instant::now());
+                }
                 e.complete()
             }
         } else {
@@ -253,6 +266,36 @@ impl Mist {
             short(ui, 46., 26., 158., text, pal.ink, false);
             if icon(ui, 24., 26., "note", "展开", pal.accent) {
                 self.toggle(ui.ctx())
+            }
+        }
+        if let Some(at) = self.motion.capsule {
+            let t = at.elapsed().as_secs_f32() / 0.28;
+            if t < 1. {
+                let p = ui.painter();
+                let o = pos2(24., 26.);
+                p.circle_filled(o, 11., pal.paper);
+                p.circle_stroke(
+                    o,
+                    10. + t * 9.,
+                    Stroke::new(1.4, pal.accent.gamma_multiply((1. - t) * 0.55)),
+                );
+                p.circle_filled(
+                    o,
+                    10. + 1.3 * (t * std::f32::consts::PI).sin(),
+                    pal.accent.gamma_multiply(((1. - t) * 2.).min(1.)),
+                );
+                p.add(Shape::line(
+                    vec![o + vec2(-4., 0.), o + vec2(-1., 3.), o + vec2(4., -3.)],
+                    Stroke::new(1.7, Color32::WHITE.gamma_multiply(1. - t)),
+                ));
+                p.rect_filled(
+                    rect(44., 8., 162., 36.),
+                    5,
+                    pal.paper.gamma_multiply((1. - t).powi(3)),
+                );
+                ui.ctx().request_repaint();
+            } else {
+                self.motion.capsule = None;
             }
         }
         ui.painter().circle_filled(pos2(225., 26.), 12., pal.fill);
@@ -351,7 +394,8 @@ impl Mist {
     }
     fn list(&mut self, ui: &mut Ui, v: &[usize]) {
         let pal = colors(ui);
-        if v.is_empty() {
+        let rows = self.motion.rows(ui, &self.b, v);
+        if rows.is_empty() {
             ui.painter().circle_filled(pos2(190., 246.), 26., pal.fill);
             if icon(ui, 190., 246., "add", "新增记录", pal.accent) {
                 self.focus = true
@@ -372,110 +416,158 @@ impl Mist {
         }
         let completed = v.iter().filter(|&&i| self.b.items[i].done).count();
         let mut divider = false;
+        let first_finish =
+            completed > 0 && completed == rows.iter().filter(|r| r.finishing()).count();
         let area = rect(12., 130., 356., 298.);
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            ScrollArea::vertical()
-                .id_salt(self.b.filter)
-                .max_height(area.height())
-                .show(ui, |ui| {
-                    for &i in v {
-                        let e = &mut self.b.items[i];
-                        if e.done && !divider {
-                            divider = true;
-                            let (_, r) = ui.allocate_space(vec2(346., 34.));
-                            let y = r.center().y;
-                            if icon(
-                                ui,
-                                30.,
-                                y,
-                                if self.fold { "right" } else { "down" },
-                                "切换已完成",
-                                pal.soft,
-                            ) {
-                                self.fold = !self.fold
-                            }
-                            label(ui, 51., y, 13., pal.soft, format!("已完成  {completed}"));
-                            if hit(ui, rect(46., y - 15., 140., 30.), "").clicked() {
-                                self.fold = !self.fold
-                            }
-                        }
-                        if e.done && self.fold {
-                            break;
-                        }
-                        let h = if e.pending().is_some() { 65. } else { 52. };
-                        let (_, r) = ui.allocate_space(vec2(348., h));
-                        if !ui.is_rect_visible(r) {
-                            continue;
-                        }
+            let mut scroll = ScrollArea::vertical().id_salt(self.b.filter);
+            if std::mem::take(&mut self.motion.reveal) {
+                scroll = scroll.vertical_scroll_offset(0.);
+            }
+            scroll.max_height(area.height()).show(ui, |ui| {
+                for (slot, row) in rows.iter().enumerate() {
+                    let i = row.index;
+                    if row.paint_exit(ui, &self.b) {
+                        continue;
+                    }
+                    let e = &mut self.b.items[i];
+                    if e.done && !divider {
+                        divider = true;
+                        let (_, r) = ui.allocate_space(vec2(346., 34.));
                         let y = r.center().y;
-                        let a = hit(ui, rect(46., y - h / 2. + 2., 311., h - 4.), "编辑记录");
-                        if a.hovered() {
-                            ui.painter().rect_filled(r, 10, pal.fill);
-                        }
-                        if e.memo {
-                            if icon(ui, 30., y, "note", "编辑随记", pal.soft) {
-                                self.edit = Some((i, e.clone()))
-                            }
-                        } else if check(ui, 30., y, e.done) {
-                            self.dirty = Some(Instant::now());
-                            e.complete()
-                        }
-                        let bottom = y + h / 2.;
-                        let y = if let Some(t) = e.pending() {
-                            label(
-                                ui,
-                                51.,
-                                y + 12.,
-                                12.5,
-                                pal.accent,
-                                format!("{} 提醒", stamp(t)),
-                            );
-                            y - 10.
-                        } else {
-                            y
-                        };
-                        let mut x = 51.;
-                        if e.star {
-                            label(ui, x, y, 15., pal.soft, "★");
-                            x += 19.;
-                        }
-                        let end = if e.tag > 0 && self.b.filter == 0 {
-                            let tag = &self.b.tags[e.tag - 1];
-                            let tag_rect = ui.painter().text(
-                                pos2(354., y),
-                                Align2::RIGHT_CENTER,
-                                tag,
-                                FontId::proportional(12.5),
-                                pal.soft,
-                            );
-                            tag_rect.left() - 12.
-                        } else {
-                            354.
-                        };
-                        short(
+                        if icon(
                             ui,
-                            x,
+                            30.,
                             y,
-                            end - x,
-                            &e.text,
-                            if e.done { pal.soft } else { pal.ink },
-                            e.done,
-                        );
-                        ui.painter().line_segment(
-                            [pos2(51., bottom - 1.), pos2(353., bottom - 1.)],
-                            Stroke::new(1., pal.line),
-                        );
-                        if a.clicked() {
-                            self.edit = Some((i, e.clone()));
-                            if e.pending().is_some()
-                                && a.interact_pointer_pos().is_some_and(|p| p.y > y + 10.)
-                            {
-                                self.tools.pick(e.remind_at)
-                            }
+                            if self.fold { "right" } else { "down" },
+                            "切换已完成",
+                            pal.soft,
+                        ) {
+                            self.fold = !self.fold
+                        }
+                        label(ui, 51., y, 13., pal.soft, format!("已完成  {completed}"));
+                        if hit(ui, rect(46., y - 15., 140., 30.), "").clicked() {
+                            self.fold = !self.fold
                         }
                     }
-                });
+                    if e.done && self.fold {
+                        break;
+                    }
+                    let progress = e
+                        .progress
+                        .last()
+                        .filter(|_| !e.done)
+                        .map(|p| format!("AI · {}", p.state()));
+                    let full = if e.pending().is_some() || progress.is_some() {
+                        65.
+                    } else {
+                        52.
+                    };
+                    let h = full * row.enter;
+                    let (_, r) = ui.allocate_space(vec2(348., h));
+                    if !ui.is_rect_visible(r) {
+                        continue;
+                    }
+                    let clip = ui.clip_rect();
+                    ui.set_clip_rect(clip.intersect(r));
+                    let y = r.center().y + 8. * (1. - row.enter);
+                    let a = hit(ui, rect(46., y - h / 2. + 2., 311., h - 4.), "编辑记录");
+                    if a.hovered() {
+                        ui.painter().rect_filled(r, 10, pal.fill);
+                    }
+                    if e.memo {
+                        if icon(ui, 30., y, "note", "编辑随记", pal.soft) {
+                            self.edit = Some((i, e.clone()))
+                        }
+                    } else if check(ui, 30., y, e.done) {
+                        self.dirty = Some(Instant::now());
+                        self.motion.start(
+                            e,
+                            slot,
+                            self.b.filter,
+                            if e.done { Kind::Enter } else { Kind::Finish },
+                        );
+                        ui.ctx().request_repaint();
+                        e.complete()
+                    }
+                    let bottom = y + h / 2.;
+                    let y = if let Some(t) = e.pending() {
+                        label(
+                            ui,
+                            51.,
+                            y + 12.,
+                            12.5,
+                            pal.accent,
+                            format!("{} 提醒   {}", stamp(t), progress.unwrap_or_default()),
+                        );
+                        y - 10.
+                    } else if let Some(state) = progress {
+                        label(ui, 51., y + 12., 12.5, pal.accent, state);
+                        y - 10.
+                    } else {
+                        y
+                    };
+                    let mut x = 51.;
+                    if e.star {
+                        label(ui, x, y, 15., pal.soft, "★");
+                        x += 19.;
+                    }
+                    let end = if e.tag > 0 && self.b.filter == 0 {
+                        let tag = &self.b.tags[e.tag - 1];
+                        let tag_rect = ui.painter().text(
+                            pos2(354., y),
+                            Align2::RIGHT_CENTER,
+                            tag,
+                            FontId::proportional(12.5),
+                            pal.soft,
+                        );
+                        tag_rect.left() - 12.
+                    } else {
+                        354.
+                    };
+                    short(
+                        ui,
+                        x,
+                        y,
+                        end - x,
+                        &e.text,
+                        if e.done { pal.soft } else { pal.ink },
+                        e.done,
+                    );
+                    ui.painter().line_segment(
+                        [pos2(51., bottom - 1.), pos2(353., bottom - 1.)],
+                        Stroke::new(1., pal.line),
+                    );
+                    if row.enter < 1. {
+                        ui.painter().rect_filled(
+                            r,
+                            10,
+                            pal.accent.gamma_multiply(0.12 * (1. - row.enter)),
+                        );
+                        ui.painter()
+                            .rect_filled(r, 10, pal.paper.gamma_multiply(1. - row.enter));
+                    }
+                    ui.set_clip_rect(clip);
+                    if a.clicked() {
+                        self.edit = Some((i, e.clone()));
+                        if e.pending().is_some()
+                            && a.interact_pointer_pos().is_some_and(|p| p.y > y + 10.)
+                        {
+                            self.tools.pick(e.remind_at)
+                        }
+                    }
+                }
+                if first_finish && !divider {
+                    let (_, r) = ui.allocate_space(vec2(346., 34.));
+                    let y = r.center().y;
+                    label(ui, 26., y, 19., pal.soft, if self.fold { "›" } else { "⌄" });
+                    label(ui, 51., y, 13., pal.soft, format!("已完成  {completed}"));
+                    if hit(ui, r, "切换已完成").clicked() {
+                        self.fold = !self.fold;
+                    }
+                }
+            });
         });
     }
     fn composer(&mut self, ui: &mut Ui) {
@@ -541,7 +633,13 @@ impl Mist {
             || (a.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
         {
             self.dirty = Some(Instant::now());
-            self.b.add();
+            if active {
+                self.b.add();
+                self.motion
+                    .start(&self.b.items[0], 0, self.b.filter, Kind::Enter);
+                self.motion.reveal = true;
+                ui.ctx().request_repaint();
+            }
             self.focus = true
         }
     }
@@ -593,14 +691,16 @@ impl Mist {
             }
         } else if let Some((i, e)) = &mut self.edit {
             title(ui, "编辑记录");
-            if let Some(j) = segments(
+            if let Some(p) = e.progress.last() {
+                label(ui, 22., 86., 14., pal.accent, format!("AI · {}", p.state()));
+            } else if let Some(j) = segments(
                 ui,
                 rect(22., 70., 162., 33.),
                 &["待办", "随记"],
                 e.memo as usize,
                 "kind",
             ) {
-                e.memo = j == 1;
+                e.memo = j == 1 && e.progress.is_empty();
                 if e.memo {
                     e.done = false;
                     e.completed_at = None
@@ -683,8 +783,13 @@ impl Mist {
             }
             if pill(ui, rect(22., 447., 76., 36.), "删除", true, pal.red) {
                 self.dirty = Some(Instant::now());
+                if let Some(slot) = self.b.visible().iter().position(|k| k == i) {
+                    self.motion
+                        .start(&self.b.items[*i], slot, self.b.filter, Kind::Remove);
+                }
+                ui.ctx().request_repaint();
                 self.b.items[*i].deleted_at = Some(Local::now().timestamp());
-                self.undo = Some(self.b.items.len() - 1 - *i);
+                self.undo = Some((self.b.items[*i].uid.clone(), Instant::now()));
                 self.tools.scope = None;
                 self.timeline.date = None;
                 self.edit = None
@@ -768,13 +873,23 @@ impl Mist {
             self.header(ui, n);
             self.list(ui, &v);
             self.composer(ui);
-            if let Some(slot) = self.undo {
+            if self
+                .undo
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(6))
+            {
+                self.undo = None;
+            }
+            if let Some((uid, _)) = &self.undo {
                 ui.painter()
                     .rect_filled(rect(14., 9., 176., 42.), 15, pal.paper);
                 label(ui, 21., 30., 13., pal.ink, "已移入回收站");
                 if pill(ui, rect(104., 15., 51., 29.), "撤销", true, pal.accent) {
-                    let i = self.b.items.len() - 1 - slot;
-                    self.b.items[i].restore(Local::now().timestamp());
+                    if let Some(e) = self.b.items.iter_mut().find(|e| &e.uid == uid) {
+                        e.restore(Local::now().timestamp());
+                        self.motion.start(e, 0, self.b.filter, Kind::Enter);
+                        ui.ctx().request_repaint();
+                    }
                     self.undo = None;
                     self.dirty = Some(Instant::now());
                 }

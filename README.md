@@ -17,11 +17,13 @@ A compact, local-first desktop notepad with tasks, reminders and a floating caps
 
 ## 运行
 
-在 Releases 中按平台下载对应压缩包。可用 `sha256sum`、macOS 的 `shasum -a 256` 或 PowerShell 的 `Get-FileHash` 对照 SHA256SUMS 核对文件。
+[Windows x64 直接运行](https://github.com/weijunjiang123/mist-note/releases/latest/download/Mist-windows-x86_64.exe) · [Mac Apple 芯片 DMG](https://github.com/weijunjiang123/mist-note/releases/latest/download/Mist-macos-arm64.dmg) · [Linux x64 可执行文件](https://github.com/weijunjiang123/mist-note/releases/latest/download/Mist-linux-x86_64)
 
-- Windows 10/11 x64 解压后运行 mist-note.exe。此版本未经代码签名。
-- Linux x86_64 需要 glibc 2.39 或更新版本、可用的 OpenGL 驱动和中文字体。推荐安装 Noto Sans CJK。解压后执行 `chmod +x mist-note && ./mist-note`。窗口置顶、拖动和透明圆角的效果取决于窗口管理器。部分 Wayland 桌面会忽略置顶请求。
-- macOS Apple Silicon 可下载 Mist-macos-arm64.zip，解压后将 Mist.app 拖入“应用程序”。应用仅做临时签名，未经 Apple 公证。若要自行构建，请下载源码包。先安装 [Rust](https://rustup.rs/) 1.90 或更新版本和 Xcode 命令行工具（可运行 `xcode-select --install`）。在解压后的 Mist 目录运行 `bash Build-Mac.command`，或双击该脚本。首次构建需要联网下载依赖。脚本构建当前机器架构的 dist/Mist.app，进行本地临时签名并打开。可以把 app 拖到“应用程序”。
+保留各平台压缩包，包含独立 MCP 程序和 Skill。升级前请先备份 MistNote 目录，新版 SQLite 数据库会自动迁移到版本 4。可用 `sha256sum`、macOS 的 `shasum -a 256` 或 PowerShell 的 `Get-FileHash` 对照 SHA256SUMS 核对文件。
+
+- Windows 10/11 x64 双击 Mist-windows-x86_64.exe。此版本未经代码签名。
+- Linux x86_64 需要 glibc 2.39 或更新版本、可用的 OpenGL 驱动和中文字体。推荐安装 Noto Sans CJK。执行 `chmod +x Mist-linux-x86_64 && ./Mist-linux-x86_64`。窗口置顶、拖动和透明圆角的效果取决于窗口管理器。部分 Wayland 桌面会忽略置顶请求。
+- macOS Apple Silicon 打开 Mist-macos-arm64.dmg 后将 Mist.app 拖入“应用程序”。应用仅做临时签名，未经 Apple 公证。若要自行构建，请下载源码包。先安装 [Rust](https://rustup.rs/) 1.90 或更新版本和 Xcode 命令行工具（可运行 `xcode-select --install`）。在解压后的 Mist 目录运行 `bash Build-Mac.command`，或双击该脚本。首次构建需要联网下载依赖。脚本构建当前机器架构的 dist/Mist.app，进行本地临时签名并打开。可以把 app 拖到“应用程序”。
 - 其他平台从源码构建可执行文件时，在 Mist 目录运行 `cargo build --locked --release`。运行测试用 `cargo test --locked`。Windows 本机构建推荐 MSVC 工具链和 Visual Studio C++ Build Tools。
 
 ## 每日完成时间轴
@@ -34,11 +36,29 @@ A compact, local-first desktop notepad with tasks, reminders and a floating caps
 
 按电脑当前时区分日，从周一开始。只展示仍处于完成状态的待办，随记和回收站不计入。恢复为未完成会清除完成时间，再次完成按新时间展示。旧版已完成但没有时间戳的任务单独列入「日期未知」，不计入某天的数据。
 
+## AI 日报与进度记录
+
+| 时间轴 → AI 日报 | 深色模式 |
+| --- | --- |
+| ![示例日报](docs/ai-daily.png) | ![示例日报深色](docs/ai-daily-dark.png) |
+
+周视图柱高代表当天 AI 参与的不同任务数。点击日期查看完成、进行中和阻塞数量，点击任务回看当天各次进展。「复制日报」按状态分组，包含时间、执行方和摘要。百分比由客户端按实际进度提供，缺少依据时只显示状态。
+
+仅统计当天有 AI 写入进度的任务，按电脑本地日期和任务 ID 去重。新建任务也算一次 AI 更新。手动勾选或重开会改变当天最终状态，单独标注为手动操作。跨日更新不会改写先前记录。回收站中的任务暂不统计，永久删除会同步删除其历史。旧任务不会被自动归为 AI 成果。
+
+先按下节连接本机 MCP，再将 [mist-progress](skills/mist-progress) 目录放到客户端的技能目录。例如 Codex 可使用 `~/.agents/skills/mist-progress/SKILL.md`，也可直接下载 [SKILL.md](https://github.com/weijunjiang123/mist-note/releases/latest/download/SKILL.md) 放进该目录。重新打开客户端，在对话中试试下面两句话。
+
+> 用 mist-progress 跟踪这次搜索优化。建任务，主要阶段完成或遇阻时记录进展，验证通过后再标记完成。
+>
+> 按今天的 Mist 记录整理日报，列出结果、阻塞和下一步，保留测试数据。
+
+只有连接本机服务并实际调用工具的客户端会留下进度。手机或远程对话不会自动访问电脑。跟踪中的任务保留为待办，不能切换成随记。
+
 ## 本地 MCP
 
 先启动一次新版 Mist 初始化 SQLite。将发行包放在固定位置，桌面端和 MCP 进程使用同一个系统账户。使用支持 stdio 的客户端，以子进程方式启动 mist-mcp。桌面应用退出后仍可访问数据库。服务不监听网络端口，不需要 API Key。
 
-默认只读。以下示例启用写入，若只需查询请删除 args 或改成空数组。请按实际安装位置修改绝对路径。
+默认只读。以下示例启用写入，若只需查询请仅删除 `--allow-write`，使用主程序时保留 `--mcp`。请按实际安装位置修改绝对路径。
 
 **Windows 示例**
 
@@ -46,8 +66,8 @@ A compact, local-first desktop notepad with tasks, reminders and a floating caps
 {
   "mcpServers": {
     "mist": {
-      "command": "C:\\Apps\\Mist\\mist-mcp.exe",
-      "args": ["--allow-write"]
+      "command": "C:\\Apps\\Mist\\Mist-windows-x86_64.exe",
+      "args": ["--mcp", "--allow-write"]
     }
   }
 }
@@ -66,10 +86,14 @@ A compact, local-first desktop notepad with tasks, reminders and a floating caps
 }
 ```
 
-Linux 的 command 改为解压后 mist-mcp 的绝对路径，如 /home/alex/Mist/mist-mcp。桌面程序用 mist-note，MCP 客户端用 mist-mcp。
+Linux 单文件使用主程序绝对路径，参数与 Windows 示例相同。独立 mist-mcp 程序只需要传入写权限参数。
 
 | 工具 | 用途 | 参数 |
 | --- | --- | --- |
+| start_task | 创建跟踪任务，重试复用相同 task_key，需要写权限 | task_key、text 必填，tag 可选 |
+| record_progress | 追加进度，需要写权限。重试复用 event_key | id、event_key、summary、status 必填，percent 可选，status 为 in_progress、blocked 或 done |
+| task_history | 查询单项完整进展 | id |
+| daily_report | 每日统计、任务明细和可复制文本 | date 可填 YYYY-MM-DD，默认今天 |
 | list_tags | 获取三个标签的编号和名称 | 无 |
 | list_notes | 查询已保存记录，支持关键词、标签和待办状态筛选 | query、tag、done、offset、limit 均可选 |
 | get_note | 读取单条记录 | id |
@@ -88,7 +112,7 @@ tag 为 0 表示无标签。列表默认每页 30 条，最多 100 条。complet
 
 1. 选择工作、生活或灵感再输入内容，按回车或点箭头添加。选“全部”时新增的记录不带标签。铅笔按钮可以重命名三个标签，每个最多四个字。
 2. 点输入框左侧图标切换待办与随记。点击列表文字进入编辑，可输入多行、换标签或置顶。点保存或按 Ctrl / Cmd + Enter。编辑页的 × 或 Esc 放弃本次编辑。
-3. 勾选待办后，展开“已完成”可以找回。删除后点击顶部的“撤销”可还原最近一条删除，退出后失效。
+3. 勾选待办后，展开“已完成”可以找回。删除后点击顶部的“撤销”可还原最近一条删除，6 秒后可从回收站恢复。设置环境变量 `MIST_REDUCE_MOTION=1` 后启动可关闭任务过渡动画。
 4. 拖动顶部标题或日期区域移动窗口。图钉控制窗口置顶，旁边的小胶囊或 Esc 切换显示模式。胶囊按当前标签显示置顶优先的首条未完成待办和剩余数量。没有待办时优先展示随记。点击左侧圆圈完成任务，拖动文字移动，轻点文字展开，点加号直接进入输入框。
 5. 主窗口右上角 × 退出。自动保存列表、快速输入草稿、标签筛选、窗口置顶和胶囊模式。编辑页的更改需要先保存。
 
@@ -110,7 +134,7 @@ tag 为 0 表示无标签。列表默认每页 30 条，最多 100 条。complet
 
 ### 升级与备份
 
-1. 先退出旧版并备份 MistNote 目录。v0.3 和 v0.4 数据库在首次打开时通过事务升级为版本 3。升级后旧版无法直接读取，如需降级请恢复升级前备份。首次初始化数据库时，应用会自动导入同目录的 notes.json，读回核对成功后才提交事务。旧 JSON 会原样保留。若旧文件无法解析，请先检查内容并从备份恢复，再重新启动。
+1. 先退出旧版并备份 MistNote 目录。v0.3 至 v0.5 数据库在首次打开时通过事务升级为版本 4。升级后旧版无法直接读取，如需降级请恢复升级前备份。首次初始化数据库时，应用会自动导入同目录的 notes.json，读回核对成功后才提交事务。旧 JSON 会原样保留。若旧文件无法解析，请先检查内容并从备份恢复，再重新启动。
 2. 后续启动只读写 SQLite。不要交替使用两个版本，旧版对 JSON 的修改不会同步到新版，退回旧版也看不到 SQLite 的新增记录。
 3. 备份前正常退出应用，复制整个 MistNote 目录。恢复时先退出，另存现有目录，再整体恢复备份，避免混用不同版本的数据库及日志。请勿直接删除数据库来重新导入旧文件，这可能丢失升级后的修改。
 

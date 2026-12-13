@@ -156,3 +156,113 @@ fn migrates_existing_v2_without_inventing_completion_time() {
     drop(s);
     assert_eq!(b, Store::open(d.path().into()).unwrap().1);
 }
+
+#[test]
+fn single_binary_stdio() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mist-note"))
+        .arg("--mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut pipe = child.stdin.take().unwrap();
+    for (id, method) in [(1, "initialize"), (2, "tools/list")] {
+        writeln!(
+            pipe,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":{}})
+        )
+        .unwrap();
+    }
+    drop(pipe);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let data = String::from_utf8(out.stdout).unwrap();
+    assert!(data.contains("daily_report") && !data.contains("start_task"));
+}
+#[test]
+fn progress_retries_and_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    Store::open(d.into()).unwrap();
+    let start = json!({"task_key":"feature1","text":"修复提醒"});
+    assert_eq!(
+        call(d, false, "start_task", start.clone())["error"]["code"],
+        -32602
+    );
+    let id = call(d, true, "start_task", start.clone())["id"].clone();
+    assert!(id.is_string());
+    assert_eq!(call(d, true, "start_task", start)["id"], id);
+    let mut arg =
+        json!({"event_key":"check","id":id,"status":"blocked","summary":"等待复测","percent":70});
+    for _ in 0..2 {
+        assert_eq!(call(d, true, "record_progress", arg.clone())["id"], id);
+    }
+    arg["summary"] = json!("冲突");
+    assert_eq!(
+        call(d, true, "record_progress", arg)["result"]["isError"],
+        true
+    );
+    let r = call(d, false, "daily_report", json!({}));
+    assert_eq!(r["ai_updates"], 2);
+    assert_eq!(r["blocked"], 1);
+    assert_eq!(r["total"], 1);
+    assert!(r["report"].as_str().unwrap().contains("等待复测"));
+    assert_eq!(
+        call(
+            d,
+            true,
+            "record_progress",
+            json!({"event_key":"end","id":id,"status":"done","summary":"通过"})
+        )["done"],
+        true
+    );
+    assert_eq!(
+        call(d, false, "task_history", json!({"id":id}))["updates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(call(d, false, "daily_report", json!({}))["done"], 1);
+}
+#[test]
+fn daily_history_survives_reopen() {
+    use mist_note::progress::Status;
+    let mut b = Book::default();
+    let mut e = Entry {
+        text: "第一版".into(),
+        ..Entry::default()
+    };
+    let day = Local.with_ymd_and_hms(2026, 6, 21, 12, 0, 0).unwrap();
+    let next = day + chrono::Days::new(1);
+    e.log(
+        "a".into(),
+        Status::Done,
+        "完成".into(),
+        None,
+        day.timestamp(),
+    )
+    .unwrap();
+    e.text = "第二版".into();
+    e.log(
+        "b".into(),
+        Status::InProgress,
+        "调整".into(),
+        Some(20),
+        next.timestamp(),
+    )
+    .unwrap();
+    e.set_done(true, next.timestamp() + 30);
+    b.items.push(e);
+    let first = b.daily(day.date_naive());
+    assert_eq!(first.tasks[0].title, "第一版");
+    assert_eq!(first.done, 1);
+    let second = b.daily(next.date_naive());
+    assert_eq!((second.ai_updates, second.done), (1, 1));
+    assert!(second.summary().contains("手动完成"));
+    b.items[0].deleted_at = Some(1);
+    assert_eq!(b.daily(day.date_naive()).total, 0);
+}

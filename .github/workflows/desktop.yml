@@ -76,14 +76,19 @@ jobs:
         run: |
           mkdir out
           test -x target/release/mist-note
-          tar -czf out/Mist-linux-x86_64.tar.gz README.md LICENSE -C target/release mist-note mist-mcp
+          cp target/release/mist-note out/Mist-linux-x86_64
+          cp target/release/mist-mcp out/mist-mcp-linux-x86_64
+          cp skills/mist-progress/SKILL.md out/SKILL.md
+          tar -czf out/Mist-linux-x86_64.tar.gz README.md LICENSE skills/mist-progress -C target/release mist-note mist-mcp
       - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path out
           if (!(Test-Path target/release/mist-note.exe)) { throw 'Missing Windows executable' }
-          Compress-Archive -Path target/release/mist-note.exe,target/release/mist-mcp.exe,README.md,LICENSE -DestinationPath out/Mist-windows-x86_64.zip
+          Copy-Item target/release/mist-note.exe out/Mist-windows-x86_64.exe
+          Copy-Item target/release/mist-mcp.exe out/mist-mcp-windows-x86_64.exe
+          Compress-Archive -Path target/release/mist-note.exe,target/release/mist-mcp.exe,skills/mist-progress,README.md,LICENSE -DestinationPath out/Mist-windows-x86_64.zip
       - name: Package macOS
         if: runner.os == 'macOS'
         run: |
@@ -91,7 +96,11 @@ jobs:
           bash Build-Mac.command
           mkdir out
           cp LICENSE README.md dist/
+          cp -R skills/mist-progress dist/
           ditto -c -k --sequesterRsrc dist out/Mist-macos-arm64.zip
+          ln -s /Applications dist/Applications
+          hdiutil create -volname Mist -srcfolder dist -ov -format UDZO out/Mist-macos-arm64.dmg
+          hdiutil verify out/Mist-macos-arm64.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.platform }}
@@ -135,7 +144,11 @@ jobs:
           unzip -tq Mist-macos-arm64.zip
           unzip -Z1 Mist-macos-arm64.zip | grep -Fx Mist.app/Contents/MacOS/Mist
           unzip -Z1 Mist-macos-arm64.zip | grep -Fx Mist.app/Contents/MacOS/mist-mcp
-          files=(Mist-linux-x86_64.tar.gz Mist-windows-x86_64.zip Mist-macos-arm64.zip)
+          unzip -p Mist-windows-x86_64.zip mist-note.exe | cmp - Mist-windows-x86_64.exe
+          tar -xOzf Mist-linux-x86_64.tar.gz mist-note | cmp - Mist-linux-x86_64
+          files=(Mist-windows-x86_64.exe Mist-macos-arm64.dmg Mist-linux-x86_64
+                 mist-mcp-linux-x86_64 mist-mcp-windows-x86_64.exe SKILL.md
+                 Mist-linux-x86_64.tar.gz Mist-windows-x86_64.zip Mist-macos-arm64.zip)
           sha256sum "${files[@]}" > SHA256SUMS
           sha256sum -c SHA256SUMS
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha > /tmp/tag-sha; then
@@ -143,4 +156,4 @@ jobs:
           fi
           gh release create "$TAG" "${files[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Mist $TAG" \
-            --notes "新增每日完成时间轴和本地 MCP 服务，使用方法见 README。Windows x64 · macOS Apple Silicon · Linux x64. 校验文件见 SHA256SUMS。Windows 未签名，macOS 为本地临时签名，未经公证。升级前请备份 MistNote 目录。"
+            --notes "新增 AI 日报、任务进度记录和操作动效。Windows 下载 Mist-windows-x86_64.exe 即可，Mac 选择 DMG。主程序支持 --mcp。Windows x64 · macOS Apple Silicon · Linux x64. 校验文件见 SHA256SUMS。Windows 未签名，macOS 为本地临时签名，未经公证。升级前请备份 MistNote 目录。"

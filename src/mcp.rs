@@ -1,5 +1,5 @@
 //! Local newline-delimited JSON-RPC. No socket, SQL, shell or path tools.
-use crate::model::*;
+use crate::{model::*, progress::Status};
 use chrono::{Local, NaiveDate};
 use serde_json::{json, Value as V};
 use std::{
@@ -18,7 +18,10 @@ fn catalog(write: bool) -> Vec<V> {
     let flag = json!({"type":"boolean"});
     let limit = json!({"type":"integer","minimum":1,"maximum":100});
     let offset = json!({"type":"integer","minimum":0,"maximum":1000000000});
+    let key = json!({"type":"string","minLength":1,"maxLength":160});
     let mut tools=vec![
+    describe("daily_report","Daily AI task rollup on a local date. Returns distinct tasks, final status and events (Unix seconds). Defaults to today.",json!({"date":{"type":"string"}}),&[],false),
+    describe("task_history","Read the progress log for one task, including desktop actions.",json!({"id":id}),&["id"],false),
         describe("list_tags","List the three label IDs and names.",json!({}),&[],false),
         describe("list_notes","Search saved notes by text and label. Excludes trash and unsaved drafts. Default limit 30.",json!({"query":{"type":"string"},"tag":tag,"done":flag,"limit":limit,"offset":offset}),&[],false),
         describe("get_note","Read one saved note by stable ID.",json!({"id":id}),&["id"],false),
@@ -26,6 +29,8 @@ fn catalog(write: bool) -> Vec<V> {
     ];
     if write {
         tools.extend([
+        describe("start_task","Start one tracked task. Reuse the same task_key for retries. Returns stable id.",json!({"task_key":key,"text":text,"tag":tag}),&["task_key","text"],true),
+        describe("record_progress","Append one milestone. Reuse event_key only for retries on this task. A done status completes it. Other statuses reopen it.",json!({"id":id,"event_key":key,"status":{"type":"string","enum":["in_progress","blocked","done"]},"summary":{"type":"string","minLength":1,"maxLength":1500},"percent":{"type":"integer","minimum":0,"maximum":100}}),&["id","event_key","status","summary"],true),
             describe("rename_tag","Rename one label for every note. One to four characters.",json!({"tag":{"type":"integer","minimum":1,"maximum":3},"name":{"type":"string","minLength":1,"maxLength":4}}),&["tag","name"],true),
             describe("create_note","Create a task, or a memo if memo=true. Returns its stable ID.",json!({"text":text,"tag":tag,"memo":flag,"star":flag}),&["text"],true),
             describe("update_note","Patch only supplied fields. Completing a task clears its reminder. Memos cannot be completed.",json!({"id":id,"text":text,"tag":tag,"done":flag,"star":flag}),&["id"],true)
@@ -53,21 +58,54 @@ fn validate(schema: &V, args: &V) -> Result<(), String> {
             }),
             _ => false,
         };
-        if !valid {
+        if !valid || spec["enum"].as_array().is_some_and(|v| !v.contains(val)) {
             return Err(format!("Invalid field: {key}"));
         }
     }
     Ok(())
 }
 fn view(e: &Entry) -> V {
-    json!({"id":e.uid,"text":e.text,"tag":e.tag,"memo":e.memo,"star":e.star,"done":e.done,"completed_at":e.finished().map(|d|d.to_rfc3339()),"remind_at":e.remind_at})
+    json!({"id":e.uid,"progress":e.progress.last(),"text":e.text,"tag":e.tag,"memo":e.memo,"star":e.star,"done":e.done,"completed_at":e.finished().map(|d|d.to_rfc3339()),"remind_at":e.remind_at})
 }
 fn execute(b: &mut Book, name: &str, args: &V) -> Result<V, String> {
     let tag = args["tag"].as_u64().map(|n| n as usize);
     let text = args["text"].as_str().map(str::trim);
     let done = args["done"].as_bool();
     let star = args["star"].as_bool();
+    let now = Local::now();
     match name {
+        "daily_report" => {
+            let date = match args["date"].as_str() {
+                Some(d) => {
+                    NaiveDate::parse_from_str(d, "%Y-%m-%d").map_err(|_| "Use YYYY-MM-DD")?
+                }
+                None => now.date_naive(),
+            };
+            let report = b.daily(date);
+            let mut data = json!(report);
+            data["report"] = json!(report.summary());
+            Ok(data)
+        }
+        "task_history" | "record_progress" => {
+            let e = b
+                .items
+                .iter_mut()
+                .find(|e| e.deleted_at.is_none() && args["id"] == e.uid)
+                .ok_or("Task not found")?;
+            if name == "task_history" {
+                return Ok(json!({"id":e.uid,"text":e.text,"updates":e.progress}));
+            }
+            let status =
+                serde_json::from_value(args["status"].clone()).map_err(|_| "Invalid status")?;
+            e.log(
+                format!("event:{}", args["event_key"].as_str().unwrap().trim()),
+                status,
+                args["summary"].as_str().unwrap().trim().into(),
+                args["percent"].as_u64().map(|v| v as u8),
+                now.timestamp(),
+            )?;
+            Ok(view(e))
+        }
         "list_tags" | "rename_tag" => {
             if name == "rename_tag" {
                 b.tags[tag.unwrap() - 1] = args["name"].as_str().unwrap().trim().into();
@@ -110,14 +148,41 @@ fn execute(b: &mut Book, name: &str, args: &V) -> Result<V, String> {
             }
             Ok(out)
         }
-        "create_note" => {
-            let e = Entry {
+        "create_note" | "start_task" => {
+            let key = if let Some(k) = args["task_key"].as_str() {
+                let key = format!("start:{}", k.trim());
+                if let Some(e) = b
+                    .items
+                    .iter()
+                    .find(|e| e.progress.first().is_some_and(|p| p.key == key))
+                {
+                    if e.deleted_at.is_some()
+                        || e.progress[0].title != text.unwrap().lines().next().unwrap_or("")
+                    {
+                        return Err("Task key already used".into());
+                    }
+                    return Ok(view(e));
+                }
+                key
+            } else {
+                new_id()
+            };
+            let mut e = Entry {
                 text: text.unwrap().into(),
                 tag: tag.unwrap_or(0),
                 memo: args["memo"].as_bool().unwrap_or(false),
                 star: star.unwrap_or(false),
                 ..Entry::default()
             };
+            if !e.memo {
+                e.log(
+                    key,
+                    Status::InProgress,
+                    "开始任务".into(),
+                    None,
+                    now.timestamp(),
+                )?;
+            }
             let out = view(&e);
             b.items.insert(0, e);
             Ok(out)
@@ -142,7 +207,15 @@ fn execute(b: &mut Book, name: &str, args: &V) -> Result<V, String> {
                     if e.memo {
                         return Err("Cannot complete a memo".into());
                     }
-                    e.set_done(d, Local::now().timestamp());
+                    if d != e.done {
+                        e.log(
+                            new_id(),
+                            if d { Status::Done } else { Status::InProgress },
+                            if d { "标记完成" } else { "重新打开" }.into(),
+                            None,
+                            now.timestamp(),
+                        )?;
+                    }
                 }
             }
             Ok(view(e))
@@ -214,4 +287,25 @@ pub fn serve(
         }
     }
     Ok(())
+}
+
+pub fn run(args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Result<()> {
+    let mut args = args;
+    let writable = match args.next() {
+        Some(arg) if arg == "--allow-write" && args.next().is_none() => true,
+        None => false,
+        _ => {
+            eprintln!("Usage: mist-mcp [--allow-write]");
+            std::process::exit(2)
+        }
+    };
+    let dir = dirs::data_local_dir()
+        .ok_or(std::io::ErrorKind::NotFound)?
+        .join("MistNote");
+    serve(
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+        &dir,
+        writable,
+    )
 }

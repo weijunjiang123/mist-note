@@ -1,3 +1,4 @@
+use crate::progress::{Event, Status};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -6,6 +7,8 @@ use std::{
 };
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Entry {
+    #[serde(default)]
+    pub progress: Vec<Event>,
     #[serde(default = "new_id")]
     pub uid: String,
     #[serde(default)]
@@ -154,6 +157,7 @@ impl Default for Entry {
     fn default() -> Self {
         Self {
             uid: new_id(),
+            progress: vec![],
             text: String::new(),
             tag: 0,
             memo: false,
@@ -167,6 +171,24 @@ impl Default for Entry {
 }
 impl Entry {
     pub fn set_done(&mut self, done: bool, now: i64) {
+        if done != self.done && !self.progress.is_empty() {
+            self.progress.push(Event {
+                at: now,
+                key: new_id(),
+                status: if done {
+                    Status::Done
+                } else {
+                    Status::InProgress
+                },
+                summary: if done { "手动完成" } else { "重新打开" }.into(),
+                percent: done.then_some(100),
+                ai: false,
+                title: self.text.lines().next().unwrap_or("").into(),
+            });
+        }
+        self.apply_done(done, now)
+    }
+    pub(crate) fn apply_done(&mut self, done: bool, now: i64) {
         if self.done != done {
             self.done = done;
             self.completed_at = done.then_some(now);
@@ -226,6 +248,7 @@ fn merge(base: &Book, local: &Book, mut remote: Book) -> Book {
             if e.text != orig.text && e.text != edit.text {
                 let mut copy = edit.clone();
                 copy.uid = new_id();
+                copy.progress.clear();
                 added.push(copy);
                 continue;
             }
@@ -242,6 +265,10 @@ fn merge(base: &Book, local: &Book, mut remote: Book) -> Book {
         }
         if edit.memo != orig.memo {
             e.memo = edit.memo
+        }
+        if edit.progress.len() > orig.progress.len() {
+            e.progress
+                .extend_from_slice(&edit.progress[orig.progress.len()..]);
         }
         if edit.done != orig.done || e.memo {
             e.done = edit.done && !e.memo;
@@ -324,7 +351,7 @@ fn load(db: &Connection) -> io::Result<Book> {
             .map_err(db_error)?;
     }
     let mut q = db
-        .prepare("SELECT slot,body,coalesce(tag_id,0),memo,done,star,deleted_at,remind_at,uid,completed_at FROM notes ORDER BY slot")
+        .prepare("SELECT slot,body,coalesce(tag_id,0),memo,done,star,deleted_at,remind_at,uid,completed_at,progress FROM notes ORDER BY slot")
         .map_err(db_error)?;
     let rows = q
         .query_map([], |r| {
@@ -340,6 +367,13 @@ fn load(db: &Connection) -> io::Result<Book> {
                     remind_at: r.get(7)?,
                     uid: r.get(8)?,
                     completed_at: r.get(9)?,
+                    progress: serde_json::from_str(&r.get::<_, String>(10)?).map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            10,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    })?,
                 },
             ))
         })
@@ -382,7 +416,7 @@ fn write_changes(tx: &Transaction<'_>, old: Option<&Book>, b: &Book) -> rusqlite
         tx.execute("DELETE FROM notes WHERE slot>=?", [b.items.len()])?;
     }
     let mut stmt = tx.prepare_cached(
-        "INSERT OR REPLACE INTO notes(slot,body,tag_id,memo,done,star,deleted_at,remind_at,uid,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        "INSERT OR REPLACE INTO notes(slot,body,tag_id,memo,done,star,deleted_at,remind_at,uid,completed_at,progress) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
     )?;
     for (slot, e) in b.items.iter().rev().enumerate() {
         if slot < prev.len() && prev[prev.len() - 1 - slot] == *e {
@@ -398,7 +432,9 @@ fn write_changes(tx: &Transaction<'_>, old: Option<&Book>, b: &Book) -> rusqlite
             e.deleted_at,
             e.remind_at,
             e.uid,
-            e.completed_at
+            e.completed_at,
+            serde_json::to_string(&e.progress)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
         ])?;
     }
     Ok(())
@@ -443,24 +479,30 @@ impl Store {
                     .map_err(db_error)?;
                 tx.execute_batch(include_str!("migration_3.sql"))
                     .map_err(db_error)?;
+                tx.execute_batch(include_str!("migration_4.sql"))
+                    .map_err(db_error)?;
                 write_changes(&tx, None, &legacy).map_err(db_error)?;
                 if load(&tx)? != legacy {
                     return Err(invalid());
                 }
                 tx.commit().map_err(db_error)?;
             }
-            1 | 2 => {
+            1..=3 => {
                 let tx = db.transaction().map_err(db_error)?;
                 if version == 1 {
                     tx.execute_batch(include_str!("migration_2.sql"))
                         .map_err(db_error)?;
                 }
-                tx.execute_batch(include_str!("migration_3.sql"))
+                if version <= 2 {
+                    tx.execute_batch(include_str!("migration_3.sql"))
+                        .map_err(db_error)?;
+                }
+                tx.execute_batch(include_str!("migration_4.sql"))
                     .map_err(db_error)?;
                 load(&tx)?;
                 tx.commit().map_err(db_error)?;
             }
-            3 => {}
+            4 => {}
             _ => return Err(invalid()),
         }
         let revision = self::version(&db)?;
@@ -522,7 +564,7 @@ pub fn access<T>(
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
     let mut db = Connection::open_with_flags(dir.join("notes.sqlite3"), flags)
-        .map_err(|_| "请先启动 Mist 0.5 完成数据库初始化")?;
+        .map_err(|_| "请先启动 Mist 0.6 完成数据库初始化")?;
     db.execute_batch("PRAGMA foreign_keys=ON")
         .map_err(|e| e.to_string())?;
     let tx = db
@@ -535,9 +577,9 @@ pub fn access<T>(
     if tx
         .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
         .map_err(|e| e.to_string())?
-        != 3
+        != 4
     {
-        return Err("请先启动 Mist 0.5 升级数据库".into());
+        return Err("请先启动 Mist 0.6 升级数据库".into());
     }
     let mut book = load(&tx).map_err(|e| e.to_string())?;
     let old = write.then(|| book.clone());

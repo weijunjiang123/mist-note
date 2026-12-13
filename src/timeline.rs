@@ -5,17 +5,21 @@ use chrono::{Days, NaiveDate};
 pub(super) struct Timeline {
     pub date: Option<NaiveDate>,
     unknown: bool,
+    ai: bool,
+    detail: Option<String>,
     copied: Option<Instant>,
 }
 impl Timeline {
     pub fn open(&mut self) {
         self.date = Some(Local::now().date_naive());
         self.unknown = false;
+        self.detail = None;
         self.copied = None;
     }
     fn select(&mut self, d: NaiveDate) {
         self.date = Some(d);
         self.unknown = false;
+        self.detail = None;
         self.copied = None;
     }
 }
@@ -56,7 +60,20 @@ impl Mist {
         let c = colors(ui);
         let today = Local::now().date_naive();
         let t = &mut self.timeline;
-        drag(ui, rect(0., 0., 239., 56.));
+        drag(ui, rect(0., 0., 104., 56.));
+        if let Some(j) = segments(
+            ui,
+            rect(106., 16., 141., 31.),
+            &["完成", "AI 日报"],
+            t.ai as usize,
+            "history-mode",
+        ) {
+            t.ai = j == 1;
+            t.select(t.date.unwrap());
+        }
+        if esc && t.detail.take().is_some() {
+            return;
+        }
         title(ui, "时间轴");
         if icon(ui, 348., 31., "x", "返回清单  Esc", c.soft) || esc {
             t.date = None;
@@ -96,6 +113,9 @@ impl Mist {
                 unknown += 1
             }
         }
+        if t.ai {
+            counts = std::array::from_fn(|i| self.b.daily(first + Days::new(i as u64)).total);
+        }
         if unknown == 0 {
             t.unknown = false
         }
@@ -113,15 +133,19 @@ impl Mist {
             76.,
             13.,
             c.soft,
-            format!(
-                "{}完成 {} 项",
-                if first == monday(today) {
-                    "本周"
-                } else {
-                    "该周"
-                },
-                counts.iter().sum::<usize>()
-            ),
+            if t.ai {
+                format!("活跃 {} 天", counts.iter().filter(|&&n| n > 0).count())
+            } else {
+                format!(
+                    "{}完成 {} 项",
+                    if first == monday(today) {
+                        "本周"
+                    } else {
+                        "该周"
+                    },
+                    counts.iter().sum::<usize>()
+                )
+            },
         );
         let max = *counts.iter().max().unwrap().max(&1) as f32;
         ui.painter()
@@ -135,7 +159,16 @@ impl Mist {
             let box_ = rect(x - 21., 104., 42., 89.);
             let active = d == date && !t.unknown;
             let hover = if d <= today {
-                let a = hit(ui, box_, &format!("{} · 完成 {} 项", d, counts[j]));
+                let a = hit(
+                    ui,
+                    box_,
+                    &format!(
+                        "{} · {} {} 项",
+                        d,
+                        if t.ai { "AI 参与" } else { "完成" },
+                        counts[j]
+                    ),
+                );
                 if a.clicked() {
                     t.select(d);
                 }
@@ -172,6 +205,10 @@ impl Mist {
                     c.accent.gamma_multiply(0.42)
                 },
             );
+        }
+        if t.ai {
+            t.dashboard(ui, &self.b);
+            return;
         }
         let day = if t.unknown { None } else { t.date };
         let ids = self.b.day(day);
@@ -298,5 +335,193 @@ impl Mist {
             t.unknown = !t.unknown;
             t.copied = None;
         }
+    }
+}
+impl Timeline {
+    fn dashboard(&mut self, ui: &mut Ui, b: &Book) {
+        let c = colors(ui);
+        let date = self.date.unwrap();
+        let report = b.daily(date);
+        if let Some(task) = report
+            .tasks
+            .iter()
+            .find(|a| Some(a.id) == self.detail.as_deref())
+        {
+            if icon(ui, 32., 226., "back", "返回日报", c.soft) {
+                self.detail = None;
+            }
+            short(ui, 54., 226., 300., task.title, c.ink, false);
+            ui.scope_builder(
+                UiBuilder::new().max_rect(rect(22., 252., 337., 229.)),
+                |ui| {
+                    ScrollArea::vertical()
+                        .id_salt(("updates", task.id, date))
+                        .max_height(229.)
+                        .show(ui, |ui| {
+                            ui.set_width(324.);
+                            for event in task.updates.iter().rev() {
+                                if let Some(time) = event.local() {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}    {}   ·   {}",
+                                            time.format("%H:%M"),
+                                            if event.ai { "AI" } else { "手动" },
+                                            event.state()
+                                        ))
+                                        .size(12.5)
+                                        .color(c.accent),
+                                    );
+                                }
+                                ui.label(RichText::new(&event.summary).size(14.5).color(c.ink));
+                                ui.add_space(12.);
+                            }
+                        });
+                },
+            );
+            return;
+        }
+        if report.total == 0 {
+            center(ui, 190., 307., "这一天还没有 AI 记录", 16., c.ink);
+            center(
+                ui,
+                190.,
+                337.,
+                "连接 Mist MCP 后，让 AI 记录任务进度",
+                13.,
+                c.soft,
+            );
+            if let Some(last) = b
+                .items
+                .iter()
+                .filter(|e| e.deleted_at.is_none())
+                .flat_map(|e| &e.progress)
+                .filter(|p| p.ai)
+                .filter_map(|p| p.day())
+                .max()
+            {
+                if pill(
+                    ui,
+                    rect(123., 365., 134., 32.),
+                    "最近一次记录",
+                    false,
+                    c.soft,
+                ) {
+                    self.select(last)
+                }
+            }
+            return;
+        }
+        label(
+            ui,
+            21.,
+            224.,
+            16.,
+            c.ink,
+            format!("{}月{}日 · {} 项", date.month(), date.day(), report.total),
+        );
+        label(
+            ui,
+            161.,
+            225.,
+            13.,
+            c.soft,
+            format!("更新 {} 次", report.ai_updates),
+        );
+        let copied = self
+            .copied
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        if pill(
+            ui,
+            rect(269., 210., 90., 29.),
+            if copied { "已复制" } else { "复制日报" },
+            true,
+            c.accent,
+        ) {
+            ui.ctx().copy_text(report.summary());
+            self.copied = Some(Instant::now());
+        }
+        for (i, (name, n)) in [
+            ("已完成", report.done),
+            ("进行中", report.in_progress),
+            ("阻塞", report.blocked),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = 74. + i as f32 * 116.;
+            center(
+                ui,
+                x,
+                264.,
+                format!("{name}   {n}"),
+                14.,
+                if i == 2 && n > 0 { c.red } else { c.ink },
+            );
+            if i < 2 {
+                ui.painter()
+                    .vline(x + 58., 257. ..=271., Stroke::new(1., c.ring));
+            }
+        }
+        ui.scope_builder(
+            UiBuilder::new().max_rect(rect(12., 285., 356., 202.)),
+            |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ScrollArea::vertical()
+                    .id_salt(("ai", date))
+                    .max_height(202.)
+                    .show_rows(ui, 66., report.total, |ui, range| {
+                        for j in range {
+                            let task = &report.tasks[j];
+                            let (_, r) = ui.allocate_space(vec2(346., 66.));
+                            let y = r.center().y;
+                            let a = hit(ui, r, "查看当天进展");
+                            if a.hovered() {
+                                ui.painter().rect_filled(r, 11, c.fill);
+                            }
+                            if a.clicked() {
+                                self.detail = Some(task.id.into());
+                            }
+                            let tint = if task.status == mist_note::progress::Status::Blocked {
+                                c.red
+                            } else {
+                                c.accent
+                            };
+                            let end = ui
+                                .painter()
+                                .text(
+                                    pos2(351., y - 12.),
+                                    Align2::RIGHT_CENTER,
+                                    task.last().state(),
+                                    FontId::proportional(12.5),
+                                    tint,
+                                )
+                                .left();
+                            short(ui, 23., y - 12., end - 33., task.title, c.ink, false);
+                            let mut job = text::LayoutJob::simple_singleline(
+                                task.last().summary.lines().next().unwrap_or("").into(),
+                                FontId::proportional(13.),
+                                c.soft,
+                            );
+                            job.wrap.max_width = 325.;
+                            job.wrap.max_rows = 1;
+                            job.wrap.break_anywhere = true;
+                            ui.painter().galley(
+                                pos2(23., y + 1.),
+                                ui.fonts(|f| f.layout_job(job)),
+                                c.soft,
+                            );
+                            ui.painter()
+                                .rect_filled(rect(23., y + 27., 328., 2.), 1, c.line);
+                            if let Some(p) = task.percent {
+                                ui.painter().rect_filled(
+                                    rect(23., y + 27., 3.28 * f32::from(p), 2.),
+                                    1,
+                                    tint.gamma_multiply(0.68),
+                                );
+                            }
+                        }
+                    });
+            },
+        );
     }
 }
