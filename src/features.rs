@@ -11,7 +11,7 @@ pub(super) struct Tools {
     pub picking: bool,
     when: String,
     invalid: bool,
-    alert: bool,
+    pub alert: bool,
     compact: bool,
 }
 fn local(t: i64) -> Option<chrono::DateTime<Local>> {
@@ -496,14 +496,14 @@ impl Mist {
         if snooze || done || ack {
             let next = snooze.then_some(now + 600);
             e.remind_at = next;
-            e.done = done;
+            e.set_done(done, now);
             if let Some((idx, draft)) = &mut self.edit {
                 if *idx == i {
                     if draft.remind_at == Some(at) {
                         draft.remind_at = next
                     }
                     if done && !draft.memo {
-                        draft.done = true;
+                        draft.set_done(true, now);
                         draft.remind_at = None;
                         self.tools.picking = false;
                     }

@@ -4,8 +4,12 @@ use std::{
     io,
     path::PathBuf,
 };
-#[derive(Default, Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Entry {
+    #[serde(default = "new_id")]
+    pub uid: String,
+    #[serde(default)]
+    pub completed_at: Option<i64>,
     pub text: String,
     pub tag: usize,
     pub memo: bool,
@@ -78,8 +82,7 @@ impl Entry {
         }
     }
     pub fn complete(&mut self) {
-        self.done = !self.done;
-        self.remind_at = None;
+        self.set_done(!self.done, chrono::Local::now().timestamp());
     }
     pub fn restore(&mut self, now: i64) {
         self.deleted_at = None;
@@ -142,7 +145,148 @@ impl Book {
 }
 use rusqlite::{params, Connection, Transaction};
 
+pub fn new_id() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("OS randomness unavailable");
+    format!("{:032x}", u128::from_be_bytes(bytes))
+}
+impl Default for Entry {
+    fn default() -> Self {
+        Self {
+            uid: new_id(),
+            text: String::new(),
+            tag: 0,
+            memo: false,
+            star: false,
+            done: false,
+            deleted_at: None,
+            remind_at: None,
+            completed_at: None,
+        }
+    }
+}
+impl Entry {
+    pub fn set_done(&mut self, done: bool, now: i64) {
+        if self.done != done {
+            self.done = done;
+            self.completed_at = done.then_some(now);
+            self.remind_at = None;
+        }
+    }
+    pub fn completed(&self) -> bool {
+        self.deleted_at.is_none() && self.done && !self.memo
+    }
+    pub fn finished(&self) -> Option<chrono::DateTime<chrono::Local>> {
+        use chrono::TimeZone;
+        chrono::Local.timestamp_opt(self.completed_at?, 0).single()
+    }
+}
+impl Book {
+    pub fn day(&self, date: Option<chrono::NaiveDate>) -> Vec<usize> {
+        let mut ids: Vec<_> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.completed() && e.finished().map(|d| d.date_naive()) == date)
+            .map(|(i, _)| i)
+            .collect();
+        ids.sort_by_key(|&i| self.items[i].completed_at);
+        ids
+    }
+}
+
+// MCP may prepend new notes or patch existing ones, never purge them.
+// Replay local edits by immutable ID over the newest committed snapshot.
+fn merge(base: &Book, local: &Book, mut remote: Book) -> Book {
+    use std::collections::HashMap;
+    let index = |b: &Book| {
+        b.items
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.uid.clone(), i))
+            .collect::<HashMap<_, _>>()
+    };
+    let old = index(base);
+    let latest = index(&remote);
+    let mut added = Vec::new();
+    for edit in &local.items {
+        let Some(&i) = old.get(&edit.uid) else {
+            added.push(edit.clone());
+            continue;
+        };
+        let orig = &base.items[i];
+        if edit == orig {
+            continue;
+        }
+        let Some(&j) = latest.get(&edit.uid) else {
+            continue;
+        };
+        let e = &mut remote.items[j];
+        if edit.text != orig.text {
+            if e.text != orig.text && e.text != edit.text {
+                let mut copy = edit.clone();
+                copy.uid = new_id();
+                added.push(copy);
+                continue;
+            }
+            e.text.clone_from(&edit.text);
+        }
+        if edit.tag != orig.tag {
+            e.tag = edit.tag
+        }
+        if edit.star != orig.star {
+            e.star = edit.star
+        }
+        if edit.deleted_at != orig.deleted_at {
+            e.deleted_at = edit.deleted_at
+        }
+        if edit.memo != orig.memo {
+            e.memo = edit.memo
+        }
+        if edit.done != orig.done || e.memo {
+            e.done = edit.done && !e.memo;
+            e.completed_at = edit.completed_at.filter(|_| e.done);
+        }
+        if edit.remind_at != orig.remind_at {
+            e.remind_at = edit.remind_at
+        }
+        if e.done {
+            e.remind_at = None;
+        }
+    }
+    let kept = index(local);
+    remote
+        .items
+        .retain(|e| !old.contains_key(&e.uid) || kept.contains_key(&e.uid));
+    added.append(&mut remote.items);
+    let mut result = local.clone();
+    result.items = added;
+    for i in 0..3 {
+        if base.tags[i] == local.tags[i] {
+            result.tags[i].clone_from(&remote.tags[i]);
+        }
+    }
+    if !valid_tags(&result.tags) {
+        result.tags.clone_from(&local.tags);
+    }
+    result
+}
+pub fn valid_tags(tags: &[String; 3]) -> bool {
+    tags.iter().enumerate().all(|(i, t)| {
+        !t.trim().is_empty()
+            && t != "全部"
+            && t.chars().count() <= 4
+            && !t.chars().any(char::is_control)
+            && !tags[..i].contains(t)
+    })
+}
+fn version(db: &Connection) -> io::Result<i64> {
+    db.query_row("PRAGMA data_version", [], |r| r.get(0))
+        .map_err(db_error)
+}
+
 pub struct Store {
+    revision: i64,
     db: Connection,
     saved: Book,
     _lock: File,
@@ -180,7 +324,7 @@ fn load(db: &Connection) -> io::Result<Book> {
             .map_err(db_error)?;
     }
     let mut q = db
-        .prepare("SELECT slot,body,coalesce(tag_id,0),memo,done,star,deleted_at,remind_at FROM notes ORDER BY slot")
+        .prepare("SELECT slot,body,coalesce(tag_id,0),memo,done,star,deleted_at,remind_at,uid,completed_at FROM notes ORDER BY slot")
         .map_err(db_error)?;
     let rows = q
         .query_map([], |r| {
@@ -194,6 +338,8 @@ fn load(db: &Connection) -> io::Result<Book> {
                     star: r.get(5)?,
                     deleted_at: r.get(6)?,
                     remind_at: r.get(7)?,
+                    uid: r.get(8)?,
+                    completed_at: r.get(9)?,
                 },
             ))
         })
@@ -236,7 +382,7 @@ fn write_changes(tx: &Transaction<'_>, old: Option<&Book>, b: &Book) -> rusqlite
         tx.execute("DELETE FROM notes WHERE slot>=?", [b.items.len()])?;
     }
     let mut stmt = tx.prepare_cached(
-        "INSERT OR REPLACE INTO notes(slot,body,tag_id,memo,done,star,deleted_at,remind_at) VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT OR REPLACE INTO notes(slot,body,tag_id,memo,done,star,deleted_at,remind_at,uid,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
     )?;
     for (slot, e) in b.items.iter().rev().enumerate() {
         if slot < prev.len() && prev[prev.len() - 1 - slot] == *e {
@@ -250,7 +396,9 @@ fn write_changes(tx: &Transaction<'_>, old: Option<&Book>, b: &Book) -> rusqlite
             e.done,
             e.star,
             e.deleted_at,
-            e.remind_at
+            e.remind_at,
+            e.uid,
+            e.completed_at
         ])?;
     }
     Ok(())
@@ -293,25 +441,35 @@ impl Store {
                     .map_err(db_error)?;
                 tx.execute_batch(include_str!("migration_2.sql"))
                     .map_err(db_error)?;
+                tx.execute_batch(include_str!("migration_3.sql"))
+                    .map_err(db_error)?;
                 write_changes(&tx, None, &legacy).map_err(db_error)?;
                 if load(&tx)? != legacy {
                     return Err(invalid());
                 }
                 tx.commit().map_err(db_error)?;
             }
-            1 => {
+            1 | 2 => {
                 let tx = db.transaction().map_err(db_error)?;
-                tx.execute_batch(include_str!("migration_2.sql"))
+                if version == 1 {
+                    tx.execute_batch(include_str!("migration_2.sql"))
+                        .map_err(db_error)?;
+                }
+                tx.execute_batch(include_str!("migration_3.sql"))
                     .map_err(db_error)?;
                 load(&tx)?;
                 tx.commit().map_err(db_error)?;
             }
-            2 => {}
+            3 => {}
             _ => return Err(invalid()),
         }
-        let b = load(&db)?;
+        let revision = self::version(&db)?;
+        let tx = db.transaction().map_err(db_error)?;
+        let b = load(&tx)?;
+        tx.commit().map_err(db_error)?;
         Ok((
             Self {
+                revision,
                 db,
                 saved: b.clone(),
                 _lock: lock,
@@ -323,12 +481,72 @@ impl Store {
         if self.saved == *b {
             return Ok(());
         }
-        let tx = self.db.transaction().map_err(db_error)?;
-        write_changes(&tx, Some(&self.saved), b).map_err(db_error)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        if version(&tx)? != self.revision {
+            let latest = load(&tx)?;
+            let merged = merge(&self.saved, b, latest.clone());
+            write_changes(&tx, Some(&latest), &merged).map_err(db_error)?;
+        } else {
+            write_changes(&tx, Some(&self.saved), b).map_err(db_error)?;
+        }
         tx.commit().map_err(db_error)?;
         self.saved.clone_from(b);
         Ok(())
     }
+    pub fn refresh(&mut self, b: &mut Book) -> io::Result<bool> {
+        let revision = version(&self.db)?;
+        if revision == self.revision {
+            return Ok(false);
+        }
+        let tx = self.db.transaction().map_err(db_error)?;
+        let fresh = load(&tx)?;
+        tx.commit().map_err(db_error)?;
+        self.saved.clone_from(&fresh);
+        *b = fresh;
+        self.revision = revision;
+        Ok(true)
+    }
+}
+pub fn access<T>(
+    dir: &std::path::Path,
+    write: bool,
+    f: impl FnOnce(&mut Book) -> Result<T, String>,
+) -> Result<T, String> {
+    use rusqlite::{OpenFlags, TransactionBehavior};
+    let flags = if write {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let mut db = Connection::open_with_flags(dir.join("notes.sqlite3"), flags)
+        .map_err(|_| "请先启动 Mist 0.5 完成数据库初始化")?;
+    db.execute_batch("PRAGMA foreign_keys=ON")
+        .map_err(|e| e.to_string())?;
+    let tx = db
+        .transaction_with_behavior(if write {
+            TransactionBehavior::Immediate
+        } else {
+            TransactionBehavior::Deferred
+        })
+        .map_err(|e| e.to_string())?;
+    if tx
+        .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+        .map_err(|e| e.to_string())?
+        != 3
+    {
+        return Err("请先启动 Mist 0.5 升级数据库".into());
+    }
+    let mut book = load(&tx).map_err(|e| e.to_string())?;
+    let old = write.then(|| book.clone());
+    let output = f(&mut book)?;
+    if let Some(prev) = old {
+        write_changes(&tx, Some(&prev), &book).map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(output)
 }
 #[cfg(test)]
 mod tests {

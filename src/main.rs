@@ -1,11 +1,12 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod art;
 mod features;
-mod model;
+mod timeline;
 use art::*;
 use chrono::{Datelike, Local};
 use eframe::egui::*;
 use features::{stamp, Tools};
+use mist_note::model;
 use model::*;
 use std::time::{Duration, Instant};
 
@@ -148,6 +149,8 @@ fn main() -> eframe::Result {
                 tags: None,
                 undo: None,
                 tools: Tools::default(),
+                timeline: timeline::Timeline::default(),
+                poll: Instant::now(),
                 fold: true,
                 focus: false,
                 dirty: None,
@@ -164,6 +167,8 @@ struct Mist {
     tags: Option<[String; 3]>,
     undo: Option<usize>,
     tools: Tools,
+    timeline: timeline::Timeline,
+    poll: Instant,
     fold: bool,
     focus: bool,
     dirty: Option<Instant>,
@@ -277,6 +282,18 @@ impl Mist {
             pal.soft,
         ) {
             self.browse(Scope::All)
+        }
+        let a = hit(ui, rect(273., 48., 88., 29.), "按日期查看已完成任务");
+        if a.hovered() {
+            ui.painter().rect_filled(a.rect, 10, pal.fill);
+        }
+        for (j, h) in [7., 14., 10.].into_iter().enumerate() {
+            ui.painter()
+                .rect_filled(rect(284. + j as f32 * 5., 69. - h, 3., h), 2, pal.accent);
+        }
+        label(ui, 305., 62., 13., pal.accent, "时间轴");
+        if a.clicked() {
+            self.timeline.open()
         }
         if icon(ui, 244., 26., "trash", "回收站", pal.soft) {
             self.browse(Scope::Trash)
@@ -585,7 +602,8 @@ impl Mist {
             ) {
                 e.memo = j == 1;
                 if e.memo {
-                    e.done = false
+                    e.done = false;
+                    e.completed_at = None
                 }
             }
             if pill(
@@ -668,6 +686,7 @@ impl Mist {
                 self.b.items[*i].deleted_at = Some(Local::now().timestamp());
                 self.undo = Some(self.b.items.len() - 1 - *i);
                 self.tools.scope = None;
+                self.timeline.date = None;
                 self.edit = None
             } else if save && !e.text.trim().is_empty() {
                 e.text = e.text.trim().into();
@@ -723,6 +742,8 @@ impl Mist {
             self.picker(ui, esc)
         } else if self.edit.is_some() || self.tags.is_some() {
             self.editor(ui, esc)
+        } else if self.timeline.date.is_some() {
+            self.history(ui, esc)
         } else if self.tools.scope.is_some() {
             self.library(ui, esc)
         } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
@@ -772,6 +793,22 @@ impl eframe::App for Mist {
         [0.; 4]
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        ctx.request_repaint_after(Duration::from_secs(1));
+        if self.poll.elapsed() >= Duration::from_millis(800)
+            && self.dirty.is_none()
+            && self.edit.is_none()
+            && self.tags.is_none()
+            && self.tools.trash_detail.is_none()
+            && !self.tools.alert
+        {
+            self.poll = Instant::now();
+            if let Some(store) = &mut self.store {
+                match store.refresh(&mut self.b) {
+                    Ok(_) => self.failed = false,
+                    Err(_) => self.failed = true,
+                }
+            }
+        }
         let before = self.dirty;
         CentralPanel::default()
             .frame(Frame::NONE)
