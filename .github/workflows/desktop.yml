@@ -89,12 +89,40 @@ jobs:
           Copy-Item target/release/mist-note.exe out/Mist-windows-x86_64.exe
           Copy-Item target/release/mist-mcp.exe out/mist-mcp-windows-x86_64.exe
           Compress-Archive -Path target/release/mist-note.exe,target/release/mist-mcp.exe,skills/mist-progress,README.md,LICENSE -DestinationPath out/Mist-windows-x86_64.zip
+      - name: Build and test Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $compiler)) {
+            choco install nsis --version=3.11 -y --no-progress
+            if ($LASTEXITCODE) { throw 'NSIS installation failed' }
+          }
+          cargo run --locked --example icons
+          if ($LASTEXITCODE) { throw 'Icon generation failed' }
+          $version = (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
+          & $compiler /INPUTCHARSET UTF8 "/DVERSION=$version" native\installer.nsi
+          if ($LASTEXITCODE) { throw 'NSIS build failed' }
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Mist'
+          $process = Start-Process -FilePath 'out\Mist-Setup-x64.exe' -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Install failed' }
+          if ((Get-FileHash "$dir\Mist.exe").Hash -ne (Get-FileHash 'target\release\mist-note.exe').Hash) { throw 'Installed executable mismatch' }
+          if (!(Test-Path "$dir\mist-progress\SKILL.md")) { throw 'Missing Skill' }
+          $process = Start-Process -FilePath "$dir\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or (Test-Path "$dir\Mist.exe")) { throw 'Uninstall failed' }
       - name: Package macOS
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
           bash Build-Mac.command
           mkdir out
+          productbuild --component dist/Mist.app /Applications out/Mist-macos-arm64.pkg
+          pkgutil --expand-full out/Mist-macos-arm64.pkg "$RUNNER_TEMP/expanded"
+          extracted="$(find "$RUNNER_TEMP/expanded" -name Mist.app -type d -print -quit)"
+          test -n "$extracted"
+          codesign --verify --strict "$extracted"
+          cmp "$extracted/Contents/MacOS/Mist" dist/Mist.app/Contents/MacOS/Mist
           cp LICENSE README.md dist/
           cp -R skills/mist-progress dist/
           ditto -c -k --sequesterRsrc dist out/Mist-macos-arm64.zip
@@ -146,7 +174,7 @@ jobs:
           unzip -Z1 Mist-macos-arm64.zip | grep -Fx Mist.app/Contents/MacOS/mist-mcp
           unzip -p Mist-windows-x86_64.zip mist-note.exe | cmp - Mist-windows-x86_64.exe
           tar -xOzf Mist-linux-x86_64.tar.gz mist-note | cmp - Mist-linux-x86_64
-          files=(Mist-windows-x86_64.exe Mist-macos-arm64.dmg Mist-linux-x86_64
+          files=(Mist-Setup-x64.exe Mist-macos-arm64.pkg Mist-windows-x86_64.exe Mist-macos-arm64.dmg Mist-linux-x86_64
                  mist-mcp-linux-x86_64 mist-mcp-windows-x86_64.exe SKILL.md
                  Mist-linux-x86_64.tar.gz Mist-windows-x86_64.zip Mist-macos-arm64.zip)
           sha256sum "${files[@]}" > SHA256SUMS
@@ -156,4 +184,4 @@ jobs:
           fi
           gh release create "$TAG" "${files[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Mist $TAG" \
-            --notes "新增 AI 日报、任务进度记录和操作动效。Windows 下载 Mist-windows-x86_64.exe 即可，Mac 选择 DMG。主程序支持 --mcp。Windows x64 · macOS Apple Silicon · Linux x64. 校验文件见 SHA256SUMS。Windows 未签名，macOS 为本地临时签名，未经公证。升级前请备份 MistNote 目录。"
+            --notes "Windows 请下载 Mist-Setup-x64.exe，Apple 芯片 Mac 请下载 Mist-macos-arm64.pkg。新增设置、系统托盘和菜单栏。升级前请退出旧程序和 MCP 客户端，新安装默认只读。Windows x64 · macOS Apple Silicon · Linux x64. 校验文件见 SHA256SUMS。Windows 未签名，macOS 为本地临时签名，未经公证。升级前请备份 MistNote 目录。"

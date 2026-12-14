@@ -1,6 +1,6 @@
 [package]
 name = "mist-note"
-version = "0.6.0"
+version = "0.7.0"
 default-run = "mist-note"
 edition = "2021"
 rust-version = "1.90"
@@ -29,4 +29,11 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 rusqlite = "0.37"
 
 [dev-dependencies]
+png = "0.18"
 tempfile = "3"
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+raw-window-handle = "0.6"
+
+[build-dependencies]
+cc = "1"

@@ -1,3 +1,12 @@
+use mist_note::preferences::{Permission, Preferences};
+fn enable(store: &Store) {
+    store
+        .configure(&Preferences {
+            mcp: Permission::Write,
+            ..Default::default()
+        })
+        .unwrap();
+}
 use chrono::{Local, TimeZone};
 use mist_note::{mcp, model::*};
 use serde_json::{json, Value};
@@ -24,6 +33,7 @@ fn call(dir: &Path, write: bool, name: &str, arguments: Value) -> Value {
 fn permissions_and_isolation() {
     let d = tempfile::tempdir().unwrap();
     let (mut store, mut b) = Store::open(d.path().into()).unwrap();
+    enable(&store);
     b.draft = "draft".into();
     b.items.push(Entry {
         deleted_at: Some(1),
@@ -62,6 +72,7 @@ fn desktop_and_mcp_merge_and_reopen() {
     let d = tempfile::tempdir().unwrap();
     let dir = d.path();
     let (mut s, mut b) = Store::open(dir.into()).unwrap();
+    enable(&s);
     b.draft = "会议".into();
     b.add();
     s.save(&b).unwrap();
@@ -100,6 +111,7 @@ fn desktop_and_mcp_merge_and_reopen() {
 fn same_text_conflict_retains_both_versions() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, mut b) = Store::open(d.path().into()).unwrap();
+    enable(&s);
     b.draft = "original".into();
     b.add();
     s.save(&b).unwrap();
@@ -186,7 +198,7 @@ fn single_binary_stdio() {
 fn progress_retries_and_summary() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    Store::open(d.into()).unwrap();
+    enable(&Store::open(d.into()).unwrap().0);
     let start = json!({"task_key":"feature1","text":"修复提醒"});
     assert_eq!(
         call(d, false, "start_task", start.clone())["error"]["code"],
@@ -265,4 +277,47 @@ fn daily_history_survives_reopen() {
     assert!(second.summary().contains("手动完成"));
     b.items[0].deleted_at = Some(1);
     assert_eq!(b.daily(day.date_naive()).total, 0);
+}
+#[test]
+fn settings_cap_mcp_even_for_write_clients() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let (s, _) = Store::open(d.into()).unwrap();
+    let create = || call(d, true, "create_note", json!({"text":"demo"}));
+    assert_eq!(create()["error"]["code"], -32602);
+    enable(&s);
+    assert!(create()["id"].is_string());
+    let mut prefs = s.preferences().unwrap();
+    prefs.mcp = Permission::Read;
+    s.configure(&prefs).unwrap();
+    assert_eq!(create()["error"]["code"], -32602);
+    assert_eq!(call(d, true, "list_notes", json!({}))["total"], 1);
+    prefs.mcp = Permission::Off;
+    prefs.reduced = true;
+    s.configure(&prefs).unwrap();
+    assert_eq!(
+        call(d, false, "list_notes", json!({}))["error"]["code"],
+        -32602
+    );
+    drop(s);
+    assert_eq!(
+        Store::open(d.into()).unwrap().0.preferences().unwrap(),
+        prefs
+    );
+}
+#[test]
+fn config_escapes_paths() {
+    let path = Path::new(r"C:\Program Files\雾笺\Mist.exe");
+    let mut p = Preferences::default();
+    for policy in [Permission::Read, Permission::Write] {
+        p.mcp = policy;
+        let v: Value = serde_json::from_str(&p.config(path).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"]["mist"]["command"], path.to_str().unwrap());
+        assert_eq!(
+            v["mcpServers"]["mist"]["args"].as_array().unwrap().len(),
+            if policy == Permission::Read { 1 } else { 2 }
+        );
+    }
+    p.mcp = Permission::Off;
+    assert!(p.config(path).is_none());
 }

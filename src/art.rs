@@ -192,6 +192,12 @@ pub fn icon(ui: &mut Ui, x: f32, y: f32, k: &str, tip: &str, c: Color32) -> bool
         ))
     };
     match k {
+        "settings" => {
+            for (dy, dx) in [(-5., -2.), (0., 3.), (5., -3.)] {
+                p.hline(x - 8. ..=x + 8., y + dy, s);
+                p.circle(pos2(x + dx, y + dy), 2., pal.paper, s);
+            }
+        }
         "search" => {
             p.circle_stroke(pos2(x - 1.8, y - 1.8), 5.7, s);
             path(&[(2, 2), (8, 8)]);

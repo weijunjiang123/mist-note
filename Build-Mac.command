@@ -10,6 +10,9 @@ cargo build --release --locked
 version=$(awk -F'"' '/^version = / {print $2;exit}' Cargo.toml)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 app="$PWD/dist/Mist.app"
+cargo run --locked --example icons
+mkdir -p "$app/Contents/Resources"
+iconutil -c icns target/Mist.iconset -o "$app/Contents/Resources/Mist.icns"
 mkdir -p "$app/Contents/MacOS"
 cp target/release/mist-note "$app/Contents/MacOS/Mist"
 cp target/release/mist-mcp "$app/Contents/MacOS/mist-mcp"
@@ -17,6 +20,7 @@ codesign --force --sign - "$app/Contents/MacOS/mist-mcp"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
+<key>CFBundleIconFile</key><string>Mist</string>
 <key>CFBundleName</key><string>Mist</string>
 <key>CFBundleDisplayName</key><string>雾笺</string>
 <key>CFBundleIdentifier</key><string>app.mistnote.desktop</string>

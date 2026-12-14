@@ -233,7 +233,16 @@ fn rpc(msg: V, dir: &Path, write: bool, ready: &mut bool) -> Option<V> {
     }
     msg.get("id")?;
     let p = &msg["params"];
-    let result = match msg["method"].as_str()? {
+    let method = msg["method"].as_str()?;
+    let tools = || {
+        use crate::preferences::{permission, Permission};
+        match permission(dir) {
+            Permission::Off => vec![],
+            Permission::Read => catalog(false),
+            Permission::Write => catalog(write),
+        }
+    };
+    let result = match method {
         "initialize" => {
             *ready = true;
             let version = p["protocolVersion"]
@@ -244,12 +253,12 @@ fn rpc(msg: V, dir: &Path, write: bool, ready: &mut bool) -> Option<V> {
         }
         "ping" => json!({}),
         _ if !*ready => return err(-32002, "Initialize first"),
-        "tools/list" => json!({"tools":catalog(write)}),
+        "tools/list" => json!({"tools":tools()}),
         "tools/call" => {
             let Some(name) = p["name"].as_str() else {
                 return err(-32602, "Missing name");
             };
-            let Some(tool) = catalog(write).into_iter().find(|t| t["name"] == name) else {
+            let Some(tool) = tools().into_iter().find(|t| t["name"] == name) else {
                 return err(-32602, "Unknown or disabled tool");
             };
             let empty = json!({});

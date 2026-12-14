@@ -1,3 +1,4 @@
+use crate::preferences::{Permission, Preferences};
 use crate::progress::{Event, Status};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -505,6 +506,21 @@ impl Store {
             4 => {}
             _ => return Err(invalid()),
         }
+        // Preserve explicit --allow-write configurations on upgrades.
+        let prefs = Preferences {
+            mcp: if version == 0 {
+                Permission::Read
+            } else {
+                Permission::Write
+            },
+            ..Default::default()
+        };
+        db.execute_batch("CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)").map_err(db_error)?;
+        db.execute(
+            "INSERT OR IGNORE INTO preferences VALUES (1,?1)",
+            [serde_json::to_string(&prefs)?],
+        )
+        .map_err(db_error)?;
         let revision = self::version(&db)?;
         let tx = db.transaction().map_err(db_error)?;
         let b = load(&tx)?;
@@ -518,6 +534,18 @@ impl Store {
             },
             b,
         ))
+    }
+    pub fn preferences(&self) -> io::Result<Preferences> {
+        Preferences::load(&self.db).map_err(db_error)
+    }
+    pub fn configure(&self, p: &Preferences) -> io::Result<()> {
+        self.db
+            .execute(
+                "INSERT OR REPLACE INTO preferences VALUES (1,?1)",
+                [serde_json::to_string(p)?],
+            )
+            .map_err(db_error)?;
+        Ok(())
     }
     pub fn save(&mut self, b: &Book) -> io::Result<()> {
         if self.saved == *b {
@@ -580,6 +608,12 @@ pub fn access<T>(
         != 4
     {
         return Err("请先启动 Mist 0.6 升级数据库".into());
+    }
+    let policy = Preferences::load(&tx)
+        .map_err(|_| "请启动新版雾笺初始化设置")?
+        .mcp;
+    if policy == Permission::Off || (write && policy != Permission::Write) {
+        return Err("MCP 权限不足".into());
     }
     let mut book = load(&tx).map_err(|e| e.to_string())?;
     let old = write.then(|| book.clone());

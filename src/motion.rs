@@ -4,6 +4,7 @@ use super::*;
 pub struct Motion {
     changes: Vec<Change>,
     pub reveal: bool,
+    pub reduced: bool,
     pub capsule: Option<Instant>,
 }
 #[derive(Clone, Copy)]
@@ -32,7 +33,7 @@ fn ease(t: f32) -> f32 {
 impl Motion {
     pub fn start(&mut self, e: &Entry, slot: usize, filter: usize, kind: Kind) {
         self.changes.retain(|c| c.uid != e.uid);
-        if std::env::var_os("MIST_REDUCE_MOTION").is_none() {
+        if !self.reduced && std::env::var_os("MIST_REDUCE_MOTION").is_none() {
             self.changes.push(Change {
                 uid: e.uid.clone(),
                 slot,

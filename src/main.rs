@@ -1,6 +1,9 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod art;
+mod icon;
 mod motion;
+mod settings;
+mod tray;
 use motion::Kind;
 mod features;
 mod timeline;
@@ -133,9 +136,15 @@ fn main() -> eframe::Result {
         .and_then(|d| Store::open(d.join("MistNote")));
     let (store, b, error) = match loaded {
         Ok((s, b)) => (Some(s), b, None),
+        Err(_) if tray::reopen() => return Ok(()),
         Err(e) => (None, Book::default(), Some(e.to_string())),
     };
     let viewport = ViewportBuilder::default()
+        .with_icon(IconData {
+            rgba: icon::pixels(64),
+            width: 64,
+            height: 64,
+        })
         .with_inner_size(size(b.mini))
         .with_decorations(false)
         .with_transparent(true)
@@ -149,18 +158,23 @@ fn main() -> eframe::Result {
         },
         Box::new(move |cc| {
             fonts(&cc.egui_ctx);
+            let settings = settings::Settings::new(cc, store.as_ref());
+            let fold = !settings.prefs.expand_completed;
+            let mut motion = motion::Motion::default();
+            motion.reduced = settings.prefs.reduced;
             Ok(Box::new(Mist {
+                settings,
                 store,
                 b,
                 error,
                 edit: None,
                 tags: None,
                 undo: None,
-                motion: Default::default(),
+                motion,
                 tools: Tools::default(),
                 timeline: timeline::Timeline::default(),
                 poll: Instant::now(),
-                fold: true,
+                fold,
                 focus: false,
                 dirty: None,
                 failed: false,
@@ -169,6 +183,7 @@ fn main() -> eframe::Result {
     )
 }
 struct Mist {
+    settings: settings::Settings,
     store: Option<Store>,
     b: Book,
     error: Option<String>,
@@ -247,7 +262,7 @@ impl Mist {
             short(ui, 46., 26., 158., &e.text, pal.ink, false);
             if check(ui, 24., 26., false) {
                 self.dirty = Some(Instant::now());
-                if std::env::var_os("MIST_REDUCE_MOTION").is_none() {
+                if !self.motion.reduced && std::env::var_os("MIST_REDUCE_MOTION").is_none() {
                     self.motion.capsule = Some(Instant::now());
                 }
                 e.complete()
@@ -315,7 +330,11 @@ impl Mist {
     }
     fn header(&mut self, ui: &mut Ui, n: usize) {
         let pal = colors(ui);
-        drag(ui, rect(0., 0., 186., 79.));
+        drag(ui, rect(0., 0., 152., 79.));
+        if icon(ui, 170., 26., "settings", "设置  Ctrl / ⌘ ,", pal.soft) {
+            self.settings.open = true;
+            self.undo = None;
+        }
         if icon(
             ui,
             207.,
@@ -374,7 +393,18 @@ impl Mist {
         if icon(ui, 318., 26., "mini", "收起为胶囊  Esc", pal.soft) {
             self.toggle(ui.ctx())
         }
-        if icon(ui, 354., 26., "x", "退出", pal.soft) {
+        if icon(
+            ui,
+            354.,
+            26.,
+            "x",
+            if self.settings.close_in_background() {
+                "隐藏到后台"
+            } else {
+                "退出"
+            },
+            pal.soft,
+        ) {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close)
         }
         let t = &self.b.tags;
@@ -843,6 +873,8 @@ impl Mist {
             }
         } else if self.alarm(ui) {
             return;
+        } else if self.settings.open {
+            self.settings_page(ui, esc)
         } else if self.tools.picking {
             self.picker(ui, esc)
         } else if self.edit.is_some() || self.tags.is_some() {
@@ -851,6 +883,8 @@ impl Mist {
             self.history(ui, esc)
         } else if self.tools.scope.is_some() {
             self.library(ui, esc)
+        } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
+            self.menu(&ctx, 5);
         } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
             if self.b.mini {
                 self.toggle(&ctx)
@@ -882,7 +916,7 @@ impl Mist {
             }
             if let Some((uid, _)) = &self.undo {
                 ui.painter()
-                    .rect_filled(rect(14., 9., 176., 42.), 15, pal.paper);
+                    .rect_filled(rect(14., 9., 140., 42.), 15, pal.paper);
                 label(ui, 21., 30., 13., pal.ink, "已移入回收站");
                 if pill(ui, rect(104., 15., 51., 29.), "撤销", true, pal.accent) {
                     if let Some(e) = self.b.items.iter_mut().find(|e| &e.uid == uid) {
@@ -892,9 +926,6 @@ impl Mist {
                     }
                     self.undo = None;
                     self.dirty = Some(Instant::now());
-                }
-                if icon(ui, 172., 30., "x", "关闭", pal.soft) {
-                    self.undo = None
                 }
             }
         }
@@ -924,6 +955,14 @@ impl eframe::App for Mist {
                 }
             }
         }
+        self.menu(ctx, tray::take());
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W)) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        if cfg!(target_os = "macos") && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q))
+        {
+            self.menu(ctx, 6);
+        }
         let before = self.dirty;
         CentralPanel::default()
             .frame(Frame::NONE)
@@ -934,7 +973,11 @@ impl eframe::App for Mist {
         if ctx.input(|i| i.viewport().close_requested()) {
             self.flush();
             if self.failed {
+                self.settings.quitting = false;
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose)
+            } else if self.settings.close_in_background() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                tray::hide(self.b.next_alarm().map_or(0, |a| a.0));
             }
         }
         if let Some(t) = self.dirty {
@@ -947,6 +990,9 @@ impl eframe::App for Mist {
         }
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if self.settings.tray {
+            tray::remove();
+        }
         self.flush()
     }
 }

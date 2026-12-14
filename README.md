@@ -17,6 +17,14 @@ A compact, local-first desktop notepad with tasks, reminders and a floating caps
 
 ## 运行
 
+**推荐安装版**　[Windows 安装向导](https://github.com/weijunjiang123/mist-note/releases/latest/download/Mist-Setup-x64.exe) · [macOS 安装包](https://github.com/weijunjiang123/mist-note/releases/latest/download/Mist-macos-arm64.pkg)
+
+- Windows 10/11 x64 双击 Mist-Setup-x64.exe，按中文向导选择组件、安装位置和桌面快捷方式。默认安装在当前用户的 `%LOCALAPPDATA%\Programs\Mist`。可从开始菜单启动，在系统的「已安装的应用」中卸载，笔记仍保存在用户数据目录。
+- Apple 芯片 Mac 双击 Mist-macos-arm64.pkg，按系统安装器提示完成安装，在「应用程序」打开 Mist。PKG 未签名，应用仅有临时签名，未经公证，系统可能阻止安装。Windows 安装包也未签名。请核对发布来源与 SHA256SUMS。
+- 从便携版升级请先退出旧程序，备份数据，断开旧 MCP 进程，安装后重新复制客户端配置。保持同一系统用户可继续使用原有笔记。
+
+**其他下载**
+
 [Windows x64 直接运行](https://github.com/weijunjiang123/mist-note/releases/latest/download/Mist-windows-x86_64.exe) · [Mac Apple 芯片 DMG](https://github.com/weijunjiang123/mist-note/releases/latest/download/Mist-macos-arm64.dmg) · [Linux x64 可执行文件](https://github.com/weijunjiang123/mist-note/releases/latest/download/Mist-linux-x86_64)
 
 保留各平台压缩包，包含独立 MCP 程序和 Skill。升级前请先备份 MistNote 目录，新版 SQLite 数据库会自动迁移到版本 4。可用 `sha256sum`、macOS 的 `shasum -a 256` 或 PowerShell 的 `Get-FileHash` 对照 SHA256SUMS 核对文件。
@@ -25,6 +33,19 @@ A compact, local-first desktop notepad with tasks, reminders and a floating caps
 - Linux x86_64 需要 glibc 2.39 或更新版本、可用的 OpenGL 驱动和中文字体。推荐安装 Noto Sans CJK。执行 `chmod +x Mist-linux-x86_64 && ./Mist-linux-x86_64`。窗口置顶、拖动和透明圆角的效果取决于窗口管理器。部分 Wayland 桌面会忽略置顶请求。
 - macOS Apple Silicon 打开 Mist-macos-arm64.dmg 后将 Mist.app 拖入“应用程序”。应用仅做临时签名，未经 Apple 公证。若要自行构建，请下载源码包。先安装 [Rust](https://rustup.rs/) 1.90 或更新版本和 Xcode 命令行工具（可运行 `xcode-select --install`）。在解压后的 Mist 目录运行 `bash Build-Mac.command`，或双击该脚本。首次构建需要联网下载依赖。脚本构建当前机器架构的 dist/Mist.app，进行本地临时签名并打开。可以把 app 拖到“应用程序”。
 - 其他平台从源码构建可执行文件时，在 Mist 目录运行 `cargo build --locked --release`。运行测试用 `cargo test --locked`。Windows 本机构建推荐 MSVC 工具链和 Visual Studio C++ Build Tools。
+
+## 设置与后台运行
+
+在清单顶部点搜索左边的调节图标，或用 Ctrl + 逗号（Mac 用 ⌘ + 逗号）。设置自动保存到本机 SQLite。
+
+| 外观 | MCP |
+| --- | --- |
+| ![外观设置](docs/settings.png) | ![本机 MCP 设置](docs/mcp.png) |
+
+- 外观支持跟随系统、浅色、深色和减少动态效果。功能页可切换置顶、启动时展开已完成及关闭行为。
+- Windows 系统托盘、Mac 菜单栏左击显示清单，右击可快速新建、切换到胶囊、打开时间轴、进入设置或退出。Mac 程序坞也有右键菜单。编辑中的内容会保留，保存或取消编辑后再切换页面。
+- 主窗口 × 或 Ctrl / ⌘ + W 默认隐藏窗口，进程继续运行并在提醒到期时唤回。彻底退出请用图标菜单或「设置 → 功能 → 退出雾笺」。Linux 或系统图标初始化失败时，关闭窗口直接退出。
+- 「MCP」页可关闭访问、限制只读或允许读写。全新安装默认只读。升级用户保留原有命令行授权方式，读写仍需显式传入 `--allow-write`。权限限制对新版服务的下一次工具调用生效，旧版服务请先停止。配置不会自动修改其他应用。
 
 ## 每日完成时间轴
 
@@ -58,7 +79,7 @@ A compact, local-first desktop notepad with tasks, reminders and a floating caps
 
 先启动一次新版 Mist 初始化 SQLite。将发行包放在固定位置，桌面端和 MCP 进程使用同一个系统账户。使用支持 stdio 的客户端，以子进程方式启动 mist-mcp。桌面应用退出后仍可访问数据库。服务不监听网络端口，不需要 API Key。
 
-默认只读。以下示例启用写入，若只需查询请仅删除 `--allow-write`，使用主程序时保留 `--mcp`。请按实际安装位置修改绝对路径。
+推荐在「设置 → MCP」选择权限后点「复制 MCP 配置」，合并到客户端的 mcpServers 中，重连后生效。下方示例需要先选择「允许读写」，若只需查询请仅删除 `--allow-write`，使用主程序时保留 `--mcp`。请按实际安装位置修改绝对路径。
 
 **Windows 示例**
 
@@ -114,7 +135,7 @@ tag 为 0 表示无标签。列表默认每页 30 条，最多 100 条。complet
 2. 点输入框左侧图标切换待办与随记。点击列表文字进入编辑，可输入多行、换标签或置顶。点保存或按 Ctrl / Cmd + Enter。编辑页的 × 或 Esc 放弃本次编辑。
 3. 勾选待办后，展开“已完成”可以找回。删除后点击顶部的“撤销”可还原最近一条删除，6 秒后可从回收站恢复。设置环境变量 `MIST_REDUCE_MOTION=1` 后启动可关闭任务过渡动画。
 4. 拖动顶部标题或日期区域移动窗口。图钉控制窗口置顶，旁边的小胶囊或 Esc 切换显示模式。胶囊按当前标签显示置顶优先的首条未完成待办和剩余数量。没有待办时优先展示随记。点击左侧圆圈完成任务，拖动文字移动，轻点文字展开，点加号直接进入输入框。
-5. 主窗口右上角 × 退出。自动保存列表、快速输入草稿、标签筛选、窗口置顶和胶囊模式。编辑页的更改需要先保存。
+5. 主窗口右上角 × 按「设置 → 功能」中的选择隐藏或退出。自动保存列表、快速输入草稿、标签筛选、窗口置顶和胶囊模式。编辑页的更改需要先保存。
 
 ## 搜索、回收站与提醒
 

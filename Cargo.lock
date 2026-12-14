@@ -1392,13 +1392,16 @@ dependencies = [
 
 [[package]]
 name = "mist-note"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
+ "cc",
  "chrono",
  "dirs",
  "eframe",
  "fs2",
  "getrandom",
+ "png",
+ "raw-window-handle",
  "rusqlite",
  "serde",
  "serde_json",
