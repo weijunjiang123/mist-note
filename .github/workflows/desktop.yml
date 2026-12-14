@@ -128,7 +128,14 @@ jobs:
           ditto -c -k --sequesterRsrc dist out/Mist-macos-arm64.zip
           ln -s /Applications dist/Applications
           hdiutil create -volname Mist -srcfolder dist -ov -format UDZO out/Mist-macos-arm64.dmg
-          hdiutil verify out/Mist-macos-arm64.dmg
+          # diskimages-helper may still hold the newly created file.
+          for delay in 2 4 8 16; do
+            sleep "$delay"
+            if hdiutil verify out/Mist-macos-arm64.dmg; then
+              break
+            fi
+            if [ "$delay" = 16 ]; then exit 1; fi
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.platform }}
