@@ -1,4 +1,4 @@
 interface:
-  display_name: "Mist 任务进度与日报"
-  short_description: "通过雾笺记录 AI 任务进展、验证结果和阻塞原因，按天生成可核对的工作汇报"
-  default_prompt: "使用 $mist-progress 在雾笺跟踪这次任务，在关键节点记录进度，并生成今天的工作汇报。"
+  display_name: "雾笺 · 项目记录与汇报"
+  short_description: "用 Mist MCP 读写备忘录，按项目跟踪交付、验收与阻塞，去重汇总日报和周报"
+  default_prompt: "使用 $mist-progress 把当前项目和已完成的交付整理到雾笺，先查重，核对结果后给我一份项目进度摘要。"

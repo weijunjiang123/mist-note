@@ -67,7 +67,20 @@ A compact, local-first desktop notepad with tasks, reminders and a floating caps
 
 仅统计当天有 AI 写入进度的任务，按电脑本地日期和任务 ID 去重。新建任务也算一次 AI 更新。手动勾选或重开会改变当天最终状态，单独标注为手动操作。跨日更新不会改写先前记录。回收站中的任务暂不统计，永久删除会同步删除其历史。旧任务不会被自动归为 AI 成果。
 
-先按下节连接本机 MCP，再将 [mist-progress](skills/mist-progress) 目录放到客户端的技能目录。例如 Codex 可使用 `~/.agents/skills/mist-progress/SKILL.md`，也可直接下载 [SKILL.md](https://github.com/weijunjiang123/mist-note/releases/latest/download/SKILL.md) 放进该目录。重新打开客户端，在对话中试试下面两句话。
+先按下节连接本机 MCP，再将 [mist-progress](skills/mist-progress) 目录放到客户端的技能目录。例如 Codex 可使用 `~/.agents/skills/mist-progress/SKILL.md`，也可直接下载 [SKILL.md](https://raw.githubusercontent.com/weijunjiang123/mist-note/main/skills/mist-progress/SKILL.md) 放进该目录。刷新客户端的技能列表。使用 0.7.0 安装包的用户，请用此处最新版替换同名旧文件。
+
+### 用 Agent 记录项目
+
+先在「设置 → MCP」选择「允许读写」，再让 Agent 检查能否调用 start_task 和 record_progress。只查询或生成汇报可选「只读」。
+
+- 一项能单独验收的交付建一条任务，例如「[Atlas] 修复分页去重 #42」。同一项目统一简称。下次接手沿用原任务，先查重再更新。
+- 阶段更新写清产物、验证、阻塞和下一步。仅在有依据时填写百分比。完成后可在时间轴查看，日报按任务去重。
+- 旧项目补录用历史随记保存实际完成日及依据。0.7 不能回填事件时间，历史随记不进入当日 AI 统计。
+- 对已委托跟踪的项目，Agent 在工作时更新。新会话可用下面的提示词延续。
+
+> 用 mist-progress 读取 Atlas 的未结任务，继续跟踪 #42。已有记录直接复用，验收后写入结果。
+>
+> 把上周已交付的项目按实际日期补录到雾笺，先核对重复项。按项目列出本周交付、遗留和阻塞，注明验收依据。
 
 > 用 mist-progress 跟踪这次搜索优化。建任务，主要阶段完成或遇阻时记录进展，验证通过后再标记完成。
 >
